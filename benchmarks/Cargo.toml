@@ -1,0 +1,19 @@
+[package]
+name = "renv-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Reproducible R2 security, sandbox, Wine, discovery-cache, and execution benchmark harness for Renv"
+
+[dependencies]
+renv-common = { path = "../crates/renv-common" }
+renv-core = { path = "../crates/renv-core" }
+renv-detect = { path = "../crates/renv-detect" }
+renv-runtime = { path = "../crates/renv-runtime" }
+renv-sandbox = { path = "../crates/renv-sandbox" }
+renv-tests = { path = "../tests" }
+
+[lints]
+workspace = true

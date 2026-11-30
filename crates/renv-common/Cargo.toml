@@ -1,0 +1,10 @@
+[package]
+name = "renv-common"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared domain types, errors, SHA-256 hashing, and JSON formatting for Renv"
+
+[lints]
+workspace = true

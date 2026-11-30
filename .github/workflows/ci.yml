@@ -1,0 +1,310 @@
+name: Renv R2.2 Native Cross-Platform Verification (Windows, Linux+Wine x64/x86, macOS)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  windows-native:
+    name: Windows Native Verification & Benchmarks
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Record Windows runner environment details
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ci-artifacts | Out-Null
+          @(
+            "OS: $([System.Environment]::OSVersion.VersionString)"
+            "Arch: $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+            "CPU: $((Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name))"
+            "Rustc: $(rustc --version)"
+            "Cargo: $(cargo --version)"
+          ) | Tee-Object -FilePath ci-artifacts/windows-env.txt
+
+      - name: Build release CLI & test helper and record live sandbox probe
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p renv-cli -p renv-tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\target\release\renv.exe sandbox 2>&1 | Tee-Object -FilePath ci-artifacts/windows-sandbox-probe.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run full workspace test suite (Windows native, --locked)
+        shell: pwsh
+        run: |
+          cargo test --workspace --locked -- --nocapture 2>&1 | Tee-Object -FilePath ci-artifacts/windows-tests.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run reproducible R2.2 benchmark harness (Windows)
+        shell: pwsh
+        run: |
+          cargo run --release --locked -p renv-bench 2>&1 | Tee-Object -FilePath ci-artifacts/windows-bench.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run programmatic API example
+        shell: pwsh
+        run: |
+          cargo run --locked -p renv-examples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect Windows failure diagnostics (no secrets)
+        if: failure()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ci-artifacts | Out-Null
+          @(
+            "=== TARGET DIR ACL DIAGNOSTIC (ALL APPLICATION PACKAGES CHECK) ==="
+            (icacls target\debug 2>&1 | Out-String)
+          ) | Out-File -FilePath ci-artifacts/windows-failure-diag.txt -Encoding utf8
+
+      - name: Upload Windows verification & benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renv-r2.2-windows-native
+          path: ci-artifacts/
+          retention-days: 30
+
+  linux-native-and-wine:
+    name: Linux Native Sandbox + Real Wine x86_64 & x86 Verification
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain & Windows GNU cross targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu,i686-pc-windows-gnu
+
+      - name: Install Bubblewrap, AppArmor utils, Wine (64-bit + 32-bit), and MinGW win32 toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap apparmor-utils \
+            gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-i686-win32 \
+            binutils-mingw-w64-x86-64 binutils-mingw-w64-i686 \
+            file procps
+          # Install Wine with recommended 32-bit/64-bit runtime libraries so wine32:i386 & wine64 work cleanly.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            wine wine64 wine32:i386
+
+      - name: Configure narrow AppArmor userns profile for /usr/bin/bwrap (Ubuntu 24.04)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+            if [ -f /usr/share/apparmor/extra-profiles/bwrap-userns-restrict ]; then
+              sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+              sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+            else
+              sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+              sudo apparmor_parser -r /etc/apparmor.d/bwrap
+            fi
+          fi
+          # Fail loudly right here if bwrap + namespaces cannot execute on this runner.
+          bwrap --dev-bind / / --unshare-pid --unshare-ipc --unshare-uts --unshare-net --proc /proc -- /bin/true
+
+      - name: Record Linux OS, kernel, sandbox, Landlock, Seccomp, and Wine environment details
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-artifacts
+          {
+            echo "=== OS & KERNEL ==="
+            cat /etc/os-release
+            uname -a
+            lscpu | grep -E 'Model name|Architecture|CPU\(s\):' || true
+            echo "=== RUST ==="
+            rustc --version
+            cargo --version
+            echo "=== BUBBLEWRAP & WINE & MINGW ==="
+            bwrap --version
+            wine --version
+            command -v wine wine64 bwrap x86_64-w64-mingw32-gcc-win32 i686-w64-mingw32-gcc-win32
+            command -v wineserver || ls -la /usr/lib/wine/wineserver* /usr/lib/*/wine/wineserver* 2>/dev/null || echo "wineserver not in PATH or /usr/lib/wine"
+            dpkg-query -W -f='${Package} ${Version}\n' bubblewrap wine wine64 wine32:i386 2>/dev/null || true
+            echo "=== SECCOMP / LANDLOCK / NAMESPACES / SYSCTL ==="
+            grep -E '^(Seccomp|NoNewPrivs):' /proc/self/status || true
+            ls -la /proc/self/ns || true
+            sysctl kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true
+            if [ -f "/boot/config-$(uname -r)" ]; then
+              grep -E '^CONFIG_(SECURITY_LANDLOCK|SECCOMP|SECCOMP_FILTER|USER_NS|PID_NS|NET_NS)=' "/boot/config-$(uname -r)" || true
+            fi
+          } | tee ci-artifacts/linux-env.txt
+
+      - name: Build release CLI and capture live Linux sandbox & runtime discovery probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p renv-cli -p renv-tests
+          ./target/release/renv sandbox | tee ci-artifacts/linux-sandbox-probe.txt
+          ./target/release/renv runtimes | tee ci-artifacts/linux-runtimes.txt
+
+      - name: Build self-contained Windows x86_64 & i686 x86 test PEs (no external MinGW DLLs)
+        shell: bash
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-win32
+          CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER: i686-w64-mingw32-gcc-win32
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: "-C link-arg=-static-libgcc"
+          CARGO_TARGET_I686_PC_WINDOWS_GNU_RUSTFLAGS: "-C link-arg=-static-libgcc"
+        run: |
+          set -euo pipefail
+          cargo build --locked -p renv-tests --bin renv-test-helper --target x86_64-pc-windows-gnu
+          cargo build --locked -p renv-tests --bin renv-test-helper --target i686-pc-windows-gnu
+          {
+            echo "=== PE FILE TYPES ==="
+            file target/x86_64-pc-windows-gnu/debug/renv-test-helper.exe
+            file target/i686-pc-windows-gnu/debug/renv-test-helper.exe
+            echo "=== x86_64 PE IMPORTED DLLs ==="
+            x86_64-w64-mingw32-objdump -p target/x86_64-pc-windows-gnu/debug/renv-test-helper.exe | grep "DLL Name:" || true
+            echo "=== i686 x86 PE IMPORTED DLLs ==="
+            i686-w64-mingw32-objdump -p target/i686-pc-windows-gnu/debug/renv-test-helper.exe | grep "DLL Name:" || true
+          } | tee ci-artifacts/wine-pe-artifacts.txt
+
+      - name: Run full workspace tests (Linux bwrap/Landlock/Seccomp/rlimit + real Wine x86_64 & x86, ZERO silent skips)
+        shell: bash
+        env:
+          RENV_REQUIRE_LINUX_SANDBOX: "1"
+          RENV_REQUIRE_WINE_TEST: "1"
+          RENV_REQUIRE_WINE_X86_TEST: "1"
+          RENV_TEST_WINDOWS_PE: ${{ github.workspace }}/target/x86_64-pc-windows-gnu/debug/renv-test-helper.exe
+          RENV_TEST_WINDOWS_PE_X86: ${{ github.workspace }}/target/i686-pc-windows-gnu/debug/renv-test-helper.exe
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked -- --nocapture 2>&1 | tee ci-artifacts/linux-tests.log
+
+      - name: Run reproducible R2.2 benchmark harness (Linux native + Wine x86_64 + Wine x86)
+        shell: bash
+        env:
+          RENV_TEST_WINDOWS_PE: ${{ github.workspace }}/target/x86_64-pc-windows-gnu/debug/renv-test-helper.exe
+          RENV_TEST_WINDOWS_PE_X86: ${{ github.workspace }}/target/i686-pc-windows-gnu/debug/renv-test-helper.exe
+        run: |
+          set -euo pipefail
+          cargo run --release --locked -p renv-bench 2>&1 | tee ci-artifacts/linux-bench.log
+
+      - name: Run programmatic API example
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked -p renv-examples
+
+      - name: Collect Linux & Wine failure diagnostics (no secrets)
+        if: failure()
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts
+          {
+            echo "=== BWRAP SMOKE DIAGNOSTIC ==="
+            bwrap --dev-bind / / --unshare-pid --unshare-ipc --unshare-uts --unshare-net --proc /proc -- /bin/true 2>&1 || true
+            echo "=== WINE VERSION & PATHS ==="
+            wine --version 2>&1 || true
+            which wine wine64 wineserver 2>&1 || true
+            echo "=== APPARMOR PROFILES (bwrap) ==="
+            sudo aa-status 2>&1 | grep -i bwrap || true
+            echo "=== ACTIVE PROCESSES ==="
+            ps -ef | grep -E 'wine|bwrap|renv' | grep -v grep || true
+          } > ci-artifacts/linux-failure-diag.txt
+
+      - name: Upload Linux & Wine verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renv-r2.2-linux-native-and-wine
+          path: ci-artifacts/
+          retention-days: 30
+
+  macos-native:
+    name: macOS Native Seatbelt Verification & Benchmarks
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Record macOS runner environment details
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-artifacts
+          {
+            echo "=== macOS & KERNEL ==="
+            sw_vers
+            uname -a
+            sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize 2>/dev/null || true
+            echo "=== RUST ==="
+            rustc --version
+            cargo --version
+            echo "=== SEATBELT ==="
+            ls -la /usr/bin/sandbox-exec
+          } | tee ci-artifacts/macos-env.txt
+
+      - name: Build release CLI and record live macOS sandbox probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p renv-cli -p renv-tests
+          ./target/release/renv sandbox | tee ci-artifacts/macos-sandbox-probe.txt
+
+      - name: Run full workspace test suite (macOS Seatbelt, ZERO silent skips, --locked)
+        shell: bash
+        env:
+          RENV_REQUIRE_MACOS_SANDBOX: "1"
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked -- --nocapture 2>&1 | tee ci-artifacts/macos-tests.log
+
+      - name: Run reproducible R2.2 benchmark harness (macOS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --release --locked -p renv-bench 2>&1 | tee ci-artifacts/macos-bench.log
+
+      - name: Run programmatic API example
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked -p renv-examples
+
+      - name: Collect macOS failure diagnostics (no secrets)
+        if: failure()
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts
+          {
+            echo "=== SEATBELT SMOKE TEST ==="
+            /usr/bin/sandbox-exec -p '(version 1) (deny default) (allow process-exec) (allow file-read*) (allow file-map-executable)' -- /usr/bin/true 2>&1 || true
+          } > ci-artifacts/macos-failure-diag.txt
+
+      - name: Upload macOS verification & benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renv-r2.2-macos-native
+          path: ci-artifacts/
+          retention-days: 30

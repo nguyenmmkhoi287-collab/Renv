@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/renv-common",
+    "crates/renv-detect",
+    "crates/renv-sandbox",
+    "crates/renv-runtime",
+    "crates/renv-core",
+    "crates/renv-cli",
+    "tests",
+    "benchmarks",
+    "examples",
+]
+
+[workspace.package]
+version = "0.2.0-r2"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,31 @@
+# Build outputs & Rust artifacts (Cargo.lock is intentionally committed for reproducible --locked builds)
+/target/
+**/*.rs.bk
+*.pdb
+
+# Logs, temporary files & local CI evidence
+*.log
+*.tmp
+*.swp
+*.swo
+ci-artifacts/
+ci-evidence/
+
+# Environment files, credentials & private keys (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.jks
+credentials.json
+secrets.*
+
+# OS & editor machine-specific files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/

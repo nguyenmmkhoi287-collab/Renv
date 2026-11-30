@@ -1,0 +1,16 @@
+[package]
+name = "renv-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Renv Core engine: host detection, analysis orchestration, security policies, sandboxing, and runtime dispatch"
+
+[dependencies]
+renv-common = { path = "../renv-common" }
+renv-detect = { path = "../renv-detect" }
+renv-runtime = { path = "../renv-runtime" }
+renv-sandbox = { path = "../renv-sandbox" }
+
+[lints]
+workspace = true

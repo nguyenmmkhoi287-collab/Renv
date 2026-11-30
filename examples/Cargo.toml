@@ -1,0 +1,16 @@
+[package]
+name = "renv-examples"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Runnable programmatic API examples for Renv R0"
+
+[dependencies]
+renv-core = { path = "../crates/renv-core" }
+renv-detect = { path = "../crates/renv-detect" }
+renv-tests = { path = "../tests" }
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "renv-detect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Content-based executable format, architecture, and ABI detector for Renv"
+
+[dependencies]
+renv-common = { path = "../renv-common" }
+
+[lints]
+workspace = true

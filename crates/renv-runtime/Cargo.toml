@@ -1,0 +1,14 @@
+[package]
+name = "renv-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Modular compatibility runtime interfaces, adapters (Wine Linux backend), operational discovery, and sandboxed process lifecycle manager"
+
+[dependencies]
+renv-common = { path = "../renv-common" }
+renv-sandbox = { path = "../renv-sandbox" }
+
+[lints]
+workspace = true

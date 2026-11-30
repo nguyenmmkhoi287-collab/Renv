@@ -1,0 +1,22 @@
+[package]
+name = "renv-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Workspace integration tests, safe test helper binary, and spec-compliant binary fixture generators for Renv"
+
+[[bin]]
+name = "renv-test-helper"
+path = "src/bin/renv-test-helper.rs"
+
+[dev-dependencies]
+renv-common = { path = "../crates/renv-common" }
+renv-core = { path = "../crates/renv-core" }
+renv-detect = { path = "../crates/renv-detect" }
+renv-runtime = { path = "../crates/renv-runtime" }
+renv-sandbox = { path = "../crates/renv-sandbox" }
+
+[lints]
+workspace = true

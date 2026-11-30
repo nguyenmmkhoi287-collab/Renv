@@ -1,0 +1,21 @@
+[package]
+name = "renv-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Minimal, portable command-line interface for Renv"
+
+[[bin]]
+name = "renv"
+path = "src/main.rs"
+
+[dependencies]
+renv-common = { path = "../renv-common" }
+renv-core = { path = "../renv-core" }
+renv-detect = { path = "../renv-detect" }
+renv-runtime = { path = "../renv-runtime" }
+renv-sandbox = { path = "../renv-sandbox" }
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "renv-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Platform-isolated OS sandbox adapters (Windows Job Objects/Restricted Tokens/AppContainer, Linux Bubblewrap/Landlock/Seccomp, macOS Seatbelt)"
+
+[dependencies]
+renv-common = { path = "../renv-common" }
+
+[lints.rust]
+# OS kernel sandbox APIs (Win32 Job Objects / Restricted Tokens / AppContainer and Linux Landlock /
+# seccomp / rlimit) have no Rust `std` wrappers. Unsafe FFI is strictly isolated to this crate
+# while renv-common, renv-detect, renv-runtime, renv-core, and renv-cli retain `#![forbid(unsafe_code)]`.
+unsafe_code = "allow"
+missing_debug_implementations = "warn"
