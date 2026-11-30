@@ -27,9 +27,11 @@ use renv_runtime::{
     WineAdapter, clear_discovery_cache, discover_all_runtimes_parallel,
     discover_all_runtimes_sequential, discover_all_runtimes_with_cache,
 };
+#[cfg(any(windows, target_os = "linux"))]
+use renv_sandbox::{FilesystemPolicy, NetworkPolicy, ResourceLimits};
 use renv_sandbox::{
-    FilesystemPolicy, HostSandboxCapabilities, NetworkPolicy, ResourceLimits, SandboxPolicy,
-    SandboxedSpawnSpec, build_sanitized_env, validate_env_vars,
+    HostSandboxCapabilities, SandboxPolicy, SandboxedSpawnSpec, build_sanitized_env,
+    validate_env_vars,
 };
 use renv_tests::{build_elf_fixture, build_pe_fixture, build_zip_fixture, build_macho64_fixture};
 
@@ -192,6 +194,7 @@ fn phase1_security_toctou_pid_reuse_env_sanitization_and_private_state() {
 fn phase2_real_os_sandbox_enforcement_and_honest_reporting() {
     let state = isolated_state_dir("sandbox");
     let engine = RenvEngine::with_state_dir(state.clone(), SecurityPolicy::default());
+    #[cfg(any(windows, target_os = "linux"))]
     let helper = helper_bin();
 
     // 1. Live sandbox capability probe returns real OS data.

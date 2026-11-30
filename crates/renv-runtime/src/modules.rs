@@ -131,7 +131,11 @@ impl RuntimeModule for NativeExecutionModule {
         if analysis.format == ExecutableFormat::ShellScript
             && matches!(host.os, HostOs::Linux | HostOs::MacOs | HostOs::FreeBsd)
         {
-            let has_perm = analysis.executable_permission.unwrap_or(true);
+            let has_perm = if host.os == HostOs::Windows {
+            true
+        } else {
+            analysis.executable_permission.unwrap_or(true)
+        };
             let mut limitations = vec![
                 "Requires the declared shebang interpreter to exist on the host.".to_string(),
                 "Active sandbox enforcement depends on host OS capabilities (inspect via `renv sandbox`)."
@@ -196,7 +200,11 @@ impl RuntimeModule for NativeExecutionModule {
             .copied()
             .find(|a| a.natively_runs_on(host.arch, &host.os))?;
 
-        let has_perm = analysis.executable_permission.unwrap_or(true);
+        let has_perm = if host.os == HostOs::Windows {
+            true
+        } else {
+            analysis.executable_permission.unwrap_or(true)
+        };
         let mut limitations = vec![
             "Sandbox isolation level (Full/Partial/None) is reported per launch based on host OS mechanisms (`renv sandbox`)."
                 .to_string(),

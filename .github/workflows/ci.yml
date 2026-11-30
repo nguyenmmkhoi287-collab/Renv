@@ -47,7 +47,7 @@ jobs:
       - name: Run full workspace test suite (Windows native, --locked)
         shell: pwsh
         run: |
-          cargo test --workspace --locked -- --nocapture 2>&1 | Tee-Object -FilePath ci-artifacts/windows-tests.log
+          cargo test --workspace --locked --no-fail-fast -- --nocapture 2>&1 | Tee-Object -FilePath ci-artifacts/windows-tests.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run reproducible R2.2 benchmark harness (Windows)
@@ -196,7 +196,7 @@ jobs:
           RENV_TEST_WINDOWS_PE_X86: ${{ github.workspace }}/target/i686-pc-windows-gnu/debug/renv-test-helper.exe
         run: |
           set -euo pipefail
-          cargo test --workspace --locked -- --nocapture 2>&1 | tee ci-artifacts/linux-tests.log
+          cargo test --workspace --locked --no-fail-fast -- --nocapture 2>&1 | tee ci-artifacts/linux-tests.log
 
       - name: Run reproducible R2.2 benchmark harness (Linux native + Wine x86_64 + Wine x86)
         shell: bash
@@ -277,7 +277,7 @@ jobs:
           RENV_REQUIRE_MACOS_SANDBOX: "1"
         run: |
           set -euo pipefail
-          cargo test --workspace --locked -- --nocapture 2>&1 | tee ci-artifacts/macos-tests.log
+          cargo test --workspace --locked --no-fail-fast -- --nocapture 2>&1 | tee ci-artifacts/macos-tests.log
 
       - name: Run reproducible R2.2 benchmark harness (macOS)
         shell: bash
