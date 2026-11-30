@@ -3,11 +3,12 @@
 //! Honest status reporting: Apple marks `/usr/bin/sandbox-exec` as deprecated for third-party
 //! apps and Seatbelt does not enforce kernel memory or process-tree kill-on-close ceilings.
 //! Renv enforces SBPL path canonicalization, newline/NUL injection prevention, `--` option
-//! separation, `file-map-executable` rules for modern macOS `dyld`, `(deny process-fork)` when
-//! `max_processes == Some(1)`, and POSIX `RLIMIT_CPU`, while strictly refusing `Strict` mode
+//! separation, `(deny process-fork)` when `max_processes == Some(1)`, POSIX `RLIMIT_CPU`,
+//! and `O_NOFOLLOW` + pre/post-spawn inode checks, while strictly refusing `Strict` mode
 //! whenever unsupported limits are requested.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -27,6 +28,59 @@ const RLIMIT_CPU: i32 = 0;
 struct RLimit {
     rlim_cur: u64,
     rlim_max: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+impl FileIdentity {
+    fn from_meta(m: &fs::Metadata) -> Self {
+        Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            size: m.len(),
+            mtime: m.mtime(),
+            mtime_nsec: m.mtime_nsec(),
+        }
+    }
+}
+
+fn verify_path_identity_matches(path: &Path, expected: FileIdentity) -> Result<()> {
+    let meta = fs::symlink_metadata(path).map_err(|e| RenvError::SecurityPolicyDenied {
+        reason: format!(
+            "[SEC-008] TOCTOU check failed for '{}': {}",
+            path.display(),
+            e
+        ),
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(RenvError::SecurityPolicyDenied {
+            reason: format!(
+                "[SEC-008] TOCTOU symlink substitution detected at '{}'",
+                path.display()
+            ),
+        });
+    }
+    let current = FileIdentity::from_meta(&meta);
+    if current != expected {
+        return Err(RenvError::SecurityPolicyDenied {
+            reason: format!(
+                "[SEC-008] TOCTOU concurrent file replacement detected at '{}' (expected ino={}, size={}, got ino={}, size={})",
+                path.display(),
+                expected.ino,
+                expected.size,
+                current.ino,
+                current.size
+            ),
+        });
+    }
+    Ok(())
 }
 
 unsafe extern "C" {
@@ -76,12 +130,17 @@ fn spawn_macos_sandboxed_with_exec(
     let policy = &spec.policy;
     let env_entries = build_sanitized_env(spec)?;
 
-    // R2.1-01: O_NOFOLLOW pre-spawn SHA-256 verification on open file descriptor.
-    let _verified_fd = if let Some(ref expected) = spec.expected_sha256 {
+    // R2.1-01 / R2.2 Phase 4: O_NOFOLLOW pre-spawn SHA-256 verification on open file descriptor,
+    // plus inode/size/mtime capture for pre- and post-spawn TOCTOU replacement checks.
+    let verified_fd = if let Some(ref expected) = spec.expected_sha256 {
         Some(verify_unix_file_nofollow(&spec.program, expected)?)
     } else {
         None
     };
+    let verified_identity = verified_fd
+        .as_ref()
+        .and_then(|f| f.metadata().ok())
+        .map(|m| FileIdentity::from_meta(&m));
 
     let mut active = Vec::new();
     let mut missing = Vec::new();
@@ -172,9 +231,22 @@ fn spawn_macos_sandboxed_with_exec(
         }
     }
 
-    let child = cmd.spawn().map_err(|e| RenvError::ExecutionFailed {
+    if let Some(expected_id) = verified_identity {
+        verify_path_identity_matches(&spec.program, expected_id)?;
+    }
+
+    let mut child = cmd.spawn().map_err(|e| RenvError::ExecutionFailed {
         detail: format!("failed to spawn via sandbox-exec: {}", e),
     })?;
+
+    if let Some(expected_id) = verified_identity {
+        if let Err(err) = verify_path_identity_matches(&spec.program, expected_id) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+    }
+    drop(verified_fd);
 
     let enforcement = compute_enforcement_level(&active, &missing);
     Ok(SandboxedChild {
@@ -192,8 +264,11 @@ fn spawn_macos_sandboxed_with_exec(
 }
 
 fn build_seatbelt_profile(spec: &SandboxedSpawnSpec) -> Result<String> {
+    // Allow mapping executable pages for files that are already permitted by `file-read*`,
+    // plus self-signals, self process-info, and metadata reads required by dyld/Cryptexes on
+    // modern macOS ARM64/x64 while keeping file reads, file writes, and network strictly gated.
     let mut p = String::from(
-        "(version 1)\n(deny default)\n(allow process-exec)\n(allow signal (target self))\n(allow file-read-metadata)\n",
+        "(version 1)\n(deny default)\n(allow process-exec)\n(allow process-info* (target self))\n(allow signal (target self))\n(allow file-read-metadata)\n(allow file-map-executable)\n",
     );
     if spec.policy.resources.max_processes == Some(1) {
         p.push_str("(deny process-fork)\n");
@@ -204,34 +279,25 @@ fn build_seatbelt_profile(spec: &SandboxedSpawnSpec) -> Result<String> {
 
     match &spec.policy.filesystem {
         FilesystemPolicy::Unrestricted => {
-            p.push_str("(allow file-read*)\n(allow file-write*)\n(allow file-map-executable)\n");
+            p.push_str("(allow file-read*)\n(allow file-write*)\n");
         }
         FilesystemPolicy::Restricted {
             read_only,
             read_write,
         } => {
             p.push_str(
-                "(allow file-read* (subpath \"/usr\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/dev\") (subpath \"/private/var/db/dyld\"))\n",
-            );
-            p.push_str(
-                "(allow file-map-executable (subpath \"/usr\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/private/var/db/dyld\"))\n",
+                "(allow file-read* (literal \"/\") (subpath \"/usr\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/dev\") (subpath \"/private/etc\") (subpath \"/private/var/db\") (subpath \"/private/preboot\"))\n",
             );
             let prog = canonical_sbpl_path(&spec.program)?;
-            p.push_str(&format!(
-                "(allow file-read* file-map-executable (literal \"{}\"))\n",
-                prog
-            ));
+            p.push_str(&format!("(allow file-read* (literal \"{}\"))\n", prog));
             for path in read_only {
                 let s = canonical_sbpl_path(path)?;
-                p.push_str(&format!(
-                    "(allow file-read* file-map-executable (subpath \"{}\"))\n",
-                    s
-                ));
+                p.push_str(&format!("(allow file-read* (subpath \"{}\"))\n", s));
             }
             for path in read_write {
                 let s = canonical_sbpl_path(path)?;
                 p.push_str(&format!(
-                    "(allow file-read* file-write* file-map-executable (subpath \"{}\"))\n",
+                    "(allow file-read* file-write* (subpath \"{}\"))\n",
                     s
                 ));
             }
@@ -332,7 +398,7 @@ mod tests {
         assert!(profile.contains("(deny default)"));
         assert!(profile.contains("(deny process-fork)"));
         assert!(profile.contains("(deny network*)"));
-        assert!(profile.contains("file-map-executable"));
+        assert!(profile.contains("(allow file-map-executable)"));
         assert!(profile.contains("/private/tmp"));
 
         // 3. Missing `sandbox-exec`: Strict mode MUST refuse; BestEffort MUST honestly report None!

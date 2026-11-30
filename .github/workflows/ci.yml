@@ -18,6 +18,7 @@ jobs:
   windows-native:
     name: Windows Native Verification & Benchmarks
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -83,6 +84,7 @@ jobs:
   linux-native-and-wine:
     name: Linux Native Sandbox + Real Wine x86_64 & x86 Verification
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -95,15 +97,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
           sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get "${APT_OPTS[@]}" update
+          sudo apt-get "${APT_OPTS[@]}" install -y --no-install-recommends \
             bubblewrap apparmor-utils \
             gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-i686-win32 \
             binutils-mingw-w64-x86-64 binutils-mingw-w64-i686 \
             file procps
           # Install Wine with recommended 32-bit/64-bit runtime libraries so wine32:i386 & wine64 work cleanly.
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+          sudo apt-get "${APT_OPTS[@]}" install -y \
             wine wine64 wine32:i386
 
       - name: Configure narrow AppArmor userns profile for /usr/bin/bwrap (Ubuntu 24.04)
@@ -241,6 +245,7 @@ jobs:
   macos-native:
     name: macOS Native Seatbelt Verification & Benchmarks
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -298,7 +303,9 @@ jobs:
           mkdir -p ci-artifacts
           {
             echo "=== SEATBELT SMOKE TEST ==="
-            /usr/bin/sandbox-exec -p '(version 1) (deny default) (allow process-exec) (allow file-read*) (allow file-map-executable)' -- /usr/bin/true 2>&1 || true
+            /usr/bin/sandbox-exec -p '(version 1) (deny default) (allow process-exec) (allow process-info* (target self)) (allow signal (target self)) (allow file-read-metadata) (allow file-map-executable) (allow sysctl-read) (allow mach-lookup) (allow file-read* (literal "/") (subpath "/usr") (subpath "/System") (subpath "/Library") (subpath "/dev") (subpath "/private/etc") (subpath "/private/var/db") (subpath "/private/preboot"))' -- /usr/bin/true 2>&1 || true
+            echo "=== RECENT MACOS SANDBOX DENIAL LOGS ==="
+            log show --style syslog --predicate 'eventMessage contains[c] "sandbox" AND eventMessage contains[c] "deny"' --last 2m 2>&1 | tail -n 60 || true
           } > ci-artifacts/macos-failure-diag.txt
 
       - name: Upload macOS verification & benchmark artifacts

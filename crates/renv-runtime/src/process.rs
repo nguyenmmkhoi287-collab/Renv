@@ -523,7 +523,9 @@ impl ProcessRegistryStore {
         for rec in &mut records {
             if let Some(probe) = probes.get(&rec.pid) {
                 let identity_matches = match (&rec.os_process_identity, &probe.process_identity) {
-                    (Some(expected), Some(actual)) => expected.eq_ignore_ascii_case(actual),
+                    (Some(expected), Some(actual)) => {
+                        identities_match(expected, actual, &rec.canonical_path)
+                    }
                     _ => true,
                 };
                 if probe.alive && identity_matches {
@@ -560,7 +562,7 @@ impl ProcessRegistryStore {
         if live_probe.alive {
             if let Some(ref expected) = rec.os_process_identity {
                 match live_probe.process_identity.as_deref() {
-                    Some(actual) if expected.eq_ignore_ascii_case(actual) => {}
+                    Some(actual) if identities_match(expected, actual, &rec.canonical_path) => {}
                     Some(actual) => {
                         rec.state = ProcessState::Exited;
                         rec.memory_rss_kib = None;
@@ -611,6 +613,56 @@ impl ProcessRegistryStore {
     fn record_path(&self, pid: u32) -> PathBuf {
         self.dir.join(format!("{}.rec", pid))
     }
+}
+
+/// Compares recorded and live OS process identities while accounting for legitimate in-place
+/// `execve()` transitions from OS sandbox wrappers (`/usr/bin/sandbox-exec` on macOS and
+/// `bwrap` on Linux) when the immutable kernel process start timestamp matches identically.
+fn identities_match(expected: &str, actual: &str, canonical_path: &str) -> bool {
+    if expected.eq_ignore_ascii_case(actual) {
+        return true;
+    }
+
+    let matches_target = |live_img: &str| {
+        live_img == canonical_path
+            || Path::new(canonical_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|fname| live_img.ends_with(fname))
+    };
+
+    if let (Some(exp_rest), Some(act_rest)) = (
+        expected.strip_prefix("unix-lstart:"),
+        actual.strip_prefix("unix-lstart:"),
+    ) {
+        let exp_parts: Vec<&str> = exp_rest.split_whitespace().collect();
+        let act_parts: Vec<&str> = act_rest.split_whitespace().collect();
+        if exp_parts.len() >= 6 && act_parts.len() >= 6 && exp_parts[..5] == act_parts[..5] {
+            let exp_img = exp_parts[5..].join(" ");
+            let act_img = act_parts[5..].join(" ");
+            if exp_img == "/usr/bin/sandbox-exec" && matches_target(&act_img) {
+                return true;
+            }
+        }
+    }
+
+    if let (Some(exp_rest), Some(act_rest)) = (
+        expected.strip_prefix("linux-st:"),
+        actual.strip_prefix("linux-st:"),
+    ) {
+        if let (Some((exp_st, exp_exe)), Some((act_st, act_exe))) =
+            (exp_rest.split_once(':'), act_rest.split_once(':'))
+        {
+            if exp_st == act_st
+                && (exp_exe.ends_with("/bwrap") || exp_exe == "<unreadable>")
+                && matches_target(act_exe)
+            {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 pub fn unix_now_ms() -> u64 {
